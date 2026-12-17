@@ -1,0 +1,8 @@
+spring:
+  application:
+    # Logical application name shown in logs and used as a default identifier.
+    name: homework-backend
+
+server:
+  # HTTP port the embedded Tomcat listens on.
+  port: 8080
