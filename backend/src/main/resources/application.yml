@@ -2,7 +2,36 @@ spring:
   application:
     # Logical application name shown in logs and used as a default identifier.
     name: homework-backend
+  config:
+    # Imports the repo-root .env (plain KEY=VALUE, valid properties syntax) so local runs share
+    # the same ports as Docker Compose. The ../ path covers `mvn spring-boot:run` from backend/,
+    # the ./ path covers runs from the repo root, and optional: keeps containers (no .env) working.
+    import: optional:file:../.env[.properties],optional:file:./.env[.properties]
+  autoconfigure:
+    # The service currently persists transactions in Redis only. MyBatis-Plus brings
+    # JDBC auto-configuration on the classpath, but no relational database is configured.
+    exclude:
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+  data:
+    redis:
+      host: localhost
+      port: 6379
+      database: 0
 
 server:
-  # HTTP port the embedded Tomcat listens on.
-  port: 8080
+  # HTTP port the embedded Tomcat listens on (BACKEND_PORT from the repo-root .env).
+  port: ${BACKEND_PORT:8080}
+
+management:
+  endpoint:
+    health:
+      probes:
+        # Expose /actuator/health/liveness and /actuator/health/readiness explicitly so the
+        # Kubernetes liveness probe stays independent of the aggregated Redis health check.
+        enabled: true
+
+app:
+  cors:
+    # Comma-separated origins allowed to call the API from a browser during development
+    # (the Vite dev server port from the repo-root .env).
+    allowed-origins: http://localhost:${FRONTEND_PORT:3000},http://127.0.0.1:${FRONTEND_PORT:3000}

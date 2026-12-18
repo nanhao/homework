@@ -1,0 +1,46 @@
+services:
+  redis:
+    image: docker.1ms.run/library/redis:7-alpine
+    # Pure in-memory store: disable RDB/AOF persistence and keep /data on tmpfs.
+    # The image itself declares VOLUME /data, so a plain "no volume" setup would still
+    # persist data in an auto-created anonymous volume across restarts.
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    tmpfs:
+      - /data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  backend:
+    build: ./backend
+    environment:
+      # Overrides spring.data.redis.host from application.yml; "redis" is the service name above.
+      SPRING_DATA_REDIS_HOST: redis
+    ports:
+      # Publish the REST API on the host-facing BACKEND_PORT from the root .env; the container
+      # itself keeps listening on the fixed internal port 8080.
+      - "${BACKEND_PORT:-8080}:8080"
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/actuator/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 20s
+    restart: unless-stopped
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      # Frontend UI on the host-facing FRONTEND_PORT from the root .env; nginx keeps listening
+      # on the fixed internal container port 80.
+      - "${FRONTEND_PORT:-3000}:80"
+    restart: unless-stopped

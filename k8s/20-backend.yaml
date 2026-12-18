@@ -1,0 +1,74 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: homework
+  labels:
+    app: backend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: backend
+  template:
+    metadata:
+      labels:
+        app: backend
+    spec:
+      containers:
+        - name: backend
+          image: homework-backend:latest
+          # Local/cluster-loaded image: do not try to pull it from a remote registry.
+          imagePullPolicy: IfNotPresent
+          env:
+            # Overrides spring.data.redis.host from application.yml; "redis" is the Service name.
+            - name: SPRING_DATA_REDIS_HOST
+              value: redis
+          ports:
+            - name: http
+              containerPort: 8080
+          # /actuator/health also checks Redis connectivity and returns 503 when DOWN, so it
+          # gates startup and readiness but must not be used for liveness.
+          startupProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            periodSeconds: 5
+            failureThreshold: 24
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: http
+            periodSeconds: 10
+          # The liveness group only reports whether the application is alive, so a Redis
+          # outage does not cause kubelet to restart healthy backend pods.
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: homework
+  labels:
+    app: backend
+spec:
+  # ClusterIP only; reach the API with `kubectl -n homework port-forward svc/backend <BACKEND_PORT>:8080`
+  # using the port from the repo-root .env. Container/Service port 8080 stays fixed internally.
+  type: ClusterIP
+  selector:
+    app: backend
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
