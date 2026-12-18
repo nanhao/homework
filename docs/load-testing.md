@@ -1,64 +1,68 @@
-# 压力测试
+# Load testing
 
-简体中文 | [English](load-testing.en.md)
+English | [简体中文](zh/load-testing.md)
 
-压力测试使用 [k6](https://k6.io) 编写，脚本位于 `loadtest/`。Node.js 运行器
-（`loadtest/run.mjs`）会在 Docker 中启动 k6，因此无论应用以何种方式运行，都需要 Node.js 和
-Docker。以下命令均在仓库根目录执行。
+Load tests are written with [k6](https://k6.io) and live in `loadtest/`. The Node.js runner
+(`loadtest/run.mjs`) starts k6 in Docker, so it needs Node.js and Docker regardless of how the
+app is running. Run the commands from the repository root.
 
-请按后端的运行方式选择对应章节。
+Pick the section that matches how the backend is running.
 
-## 1. 本地运行
+## 1. Local run
 
-如果项目是本地运行方式启动的，按下面两步直接运行即可。
+If the project is started in local-run mode, follow the two steps below.
 
-### 第一步：造数据
+### Step 1: Seed data
 
-直接造约 50 万行：
+Seed about 500,000 rows:
 
 ```bash
 node loadtest/run.mjs create-vu -e VUS=30 -e DURATION=60s
 ```
 
-- `VUS=30`：虚拟用户数峰值，并发从 0 线性递增到 30
-- `DURATION=60s`：升压时长，即并发在 60 秒内从 0 递增到 30
+- `VUS=30`: peak number of virtual users; concurrency ramps linearly from 0 to 30
+- `DURATION=60s`: ramp duration — concurrency grows from 0 to 30 over 60 seconds
 
-该命令期间持续调用 `POST /transactions` 创建交易，通常可造出约 50 万行数据（实际数量取决于机器
-性能；直接看前端页面显示的总条数即可，不足时调大 `VUS` 或 `DURATION` 再跑一次）。
+The run keeps calling `POST /transactions`, usually producing about 500,000 rows (the actual
+count depends on machine performance; just check the total count shown in the frontend UI, and
+increase `VUS` or `DURATION` if it falls short).
 
-注意：本地运行时 k6 经由 Docker 转发访问后端，会限制 k6 的并发数；建议使用 Docker Compose 方式
-启动，并加上 `--network homework_default` 参数。
+Note: in local-run mode k6 reaches the backend through Docker forwarding, which limits k6
+concurrency; start the app with Docker Compose and add the `--network homework_default`
+parameter instead.
 
-### 第二步：运行压测场景
+### Step 2: Run load scenarios
 
 ```bash
-node loadtest/run.mjs create-vu -e VUS=30 -e DURATION=60s    # POST /transactions 递增并发压测
-node loadtest/run.mjs list-vu -e VUS=30 -e DURATION=60s      # GET /transactions 递增并发压测
-node loadtest/run.mjs modify-vu -e VUS=30 -e DURATION=60s    # 先 list 再逐个 PATCH 100 行，需 >= 100 行
-node loadtest/run.mjs delete-vu -e VUS=30 -e DURATION=60s    # 先 list 再逐个 DELETE 100 行，破坏性，需 >= 100 行
-node loadtest/run.mjs mixed-vu -e VUS=30 -e DURATION=60s     # 80% 读 / 20% 写，需已有数据
+node loadtest/run.mjs create-vu -e VUS=30 -e DURATION=60s    # ramp load on POST /transactions
+node loadtest/run.mjs list-vu -e VUS=30 -e DURATION=60s      # ramp load on GET /transactions
+node loadtest/run.mjs modify-vu -e VUS=30 -e DURATION=60s    # list + PATCH 100 rows, needs >= 100 rows
+node loadtest/run.mjs delete-vu -e VUS=30 -e DURATION=60s    # list + DELETE 100 rows, destructive, needs >= 100 rows
+node loadtest/run.mjs mixed-vu -e VUS=30 -e DURATION=60s     # 80% reads / 20% writes, needs existing rows
 ```
 
-第一次运行会拉取 k6 镜像 `grafana/k6:latest`；如果拉不下来，可以用 `--image` 换源，
-例如 `--image docker.1ms.run/grafana/k6:latest`。
+The first run pulls the k6 image `grafana/k6:latest`; if it cannot be pulled, use another registry
+with `--image`, e.g. `--image docker.1ms.run/grafana/k6:latest`.
 
-重置本地 Redis 用 `redis-cli FLUSHALL`。
+Reset local Redis with `redis-cli FLUSHALL`.
 
 ## 2. Docker Compose
 
-先启动 API 栈（或直接 `docker compose up --build -d` 启动完整栈）：
+Start the API stack first (or use the full `docker compose up --build -d`):
 
 ```bash
 docker compose up --build -d redis backend
 ```
 
-如果这里卡住，通常是 Redis 镜像拉不下来：`docker-compose.yml` 中 Redis 的镜像写死了
-`docker.1ms.run/library/redis:7-alpine`（`docker.1ms.run` 源），换源直接修改该 `image` 字段即可
-（参见 [docker-pull-troubleshooting.md](docker-pull-troubleshooting.md)）。
+If this hangs, it is usually because the Redis image cannot be pulled: `docker-compose.yml`
+hardcodes the image as `docker.1ms.run/library/redis:7-alpine` (the `docker.1ms.run` mirror). To
+switch mirrors, edit that `image` field directly (see
+[docker-pull-troubleshooting.md](docker-pull-troubleshooting.md)).
 
-然后执行与上文相同的 `node loadtest/run.mjs ...` 命令。默认压测目标是
-`http://host.docker.internal:8080`，会先打到本机 Docker 再转发到后端，可能限制性能；
-可以加上 `--network homework_default` 参数直接访问后端：
+Then run the same `node loadtest/run.mjs ...` commands as above. The default target is
+`http://host.docker.internal:8080`, which goes through the local Docker host port forwarding to
+reach the backend and may limit performance; add the `--network homework_default` parameter to
+access the backend directly:
 
 ```bash
 node loadtest/run.mjs create-vu --network homework_default -e VUS=30 -e DURATION=60s
@@ -68,6 +72,6 @@ node loadtest/run.mjs delete-vu --network homework_default -e VUS=30 -e DURATION
 node loadtest/run.mjs mixed-vu --network homework_default -e VUS=30 -e DURATION=60s
 ```
 
-压测结束后执行 `docker compose down` 关闭服务即可。
+When done, stop the Compose stack with `docker compose down`.
 
-完整选项与场景说明：[manual.md](manual.md#7-load-testing-k6)。
+Full option and scenario reference: [manual.md](manual.md#7-load-testing-k6).

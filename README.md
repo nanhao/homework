@@ -15,6 +15,13 @@ Bank transaction management app: a React UI and a Spring Boot REST API storing t
 
 Host-facing ports are configured once in `.env` (`FRONTEND_PORT=3000`, `BACKEND_PORT=8080`).
 
+## Assignment notes
+
+1. The assignment requires an in-memory database, so Redis (Redisson) is used as the storage layer.
+2. Because no relational database is used, pagination cannot be optimized with SQL; it relies on the Redis cursor (HSCAN) to scan pages, skipping the first `start` entries and then taking `pageSize` entries.
+3. For the same reason, optimistic locking is not implemented: the `version` field is incremented, but it is not checked during updates (noted in a code comment).
+4. Because there is no relational database, idempotency and duplicate prevention are also a stopgap: an atomic `SET NX` on `referenceNo_<referenceNo>` blocks duplicate creates (the key has no expiry). Real projects usually use expiring Redis keys for deduplication and a unique index as a backstop.
+
 ## Run
 
 Pick **any one** of the three deployment options below — they are alternatives, not sequential steps.
@@ -42,7 +49,12 @@ Prerequisites: Docker with the Compose plugin.
 docker compose up --build -d
 ```
 
-| URL | |
+If it hangs, it is usually because the Redis image cannot be pulled: `docker-compose.yml`
+hardcodes the Redis image as `docker.1ms.run/library/redis:7-alpine` (the `docker.1ms.run` mirror).
+To switch mirrors, edit that `image` field directly (see
+[docs/docker-pull-troubleshooting.md](docs/docker-pull-troubleshooting.md)).
+
+| URL | Description |
 | --- | --- |
 | `http://localhost:3000` | UI |
 | `http://localhost:8080/transactions` | REST API |
@@ -71,7 +83,7 @@ npm test
 
 ## Load test
 
-See [docs/load-testing.en.md](docs/load-testing.en.md).
+See [docs/load-testing.md](docs/load-testing.md).
 
 ## API
 
@@ -88,4 +100,3 @@ curl -X POST http://localhost:8080/transactions -H "Content-Type: application/js
 ```
 
 Full command reference and directory guide: [docs/manual.md](docs/manual.md).
-Docker pull issues behind registry mirrors: [docs/docker-pull-troubleshooting.md](docs/docker-pull-troubleshooting.md).

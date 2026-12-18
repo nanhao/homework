@@ -15,6 +15,13 @@
 
 对外端口统一在根目录 `.env` 中配置（`FRONTEND_PORT=3000`，`BACKEND_PORT=8080`）。
 
+## 作业说明
+
+1. 作业要求使用内存数据库，因此存储层选用了 Redis（Redisson）。
+2. 未使用关系型数据库，分页无法做基于 SQL 的优化，只能借助 Redis 的游标（HSCAN）逐页扫描，跳过前 `start` 条后取 `pageSize` 条。
+3. 同样由于未使用关系型数据库，没有实现乐观锁：`version` 字段会递增，但更新时并不校验版本（代码中已注释说明）。
+4. 同样因为无关系型数据库，幂等与防重入也是将就方案：用 `referenceNo_<referenceNo>` 的原子 `SET NX` 拦截重复创建（key 未设置过期时间）。实际项目中通常用带过期时间的 Redis key 做去重，并以唯一索引兜底。
+
 ## 运行
 
 以下三种运行方式**任选其一**即可（三选一，不需要全部执行）。
@@ -44,7 +51,7 @@ docker compose up --build -d
 
 若卡住，通常是 Redis 镜像拉不下来：`docker-compose.yml` 中 Redis 镜像写死了
 `docker.1ms.run/library/redis:7-alpine`（`docker.1ms.run` 源），换源直接修改该 `image` 字段即可
-（参见 [docs/docker-pull-troubleshooting.md](docs/docker-pull-troubleshooting.md)）。
+（参见 [docs/zh/docker-pull-troubleshooting.md](docs/zh/docker-pull-troubleshooting.md)）。
 
 | 地址 | 说明 |
 | --- | --- |
@@ -59,7 +66,7 @@ docker compose down
 
 ### 3. Kubernetes
 
-见 [docs/kubernetes.md](docs/kubernetes.md)。仅适用于在本地 Docker Desktop 中启用了 Kubernetes 集群的情况。
+见 [docs/zh/kubernetes.md](docs/zh/kubernetes.md)。仅适用于在本地 Docker Desktop 中启用了 Kubernetes 集群的情况。
 
 ## 测试
 
@@ -75,7 +82,7 @@ npm test
 
 ## 压力测试
 
-见 [docs/load-testing.md](docs/load-testing.md)。
+见 [docs/zh/load-testing.md](docs/zh/load-testing.md)。
 
 ## API
 
@@ -91,11 +98,4 @@ curl -X POST http://localhost:8080/transactions -H "Content-Type: application/js
   -d '{"referenceNo":"REF-0001","sourceAccount":"ACC-001","targetAccount":"ACC-002","amount":250.75,"type":"TRANSFER","status":"PENDING"}'
 ```
 
-## 作业说明
-
-1. 作业要求使用内存数据库，因此存储层选用了 Redis（Redisson）。
-2. 未使用关系型数据库，分页无法做基于 SQL 的优化，只能借助 Redis 的游标（HSCAN）逐页扫描，跳过前 `start` 条后取 `pageSize` 条。
-3. 同样由于未使用关系型数据库，没有实现乐观锁：`version` 字段会递增，但更新时并不校验版本（代码中已注释说明）。
-4. 同样因为无关系型数据库，幂等与防重入也是将就方案：用 `referenceNo_<referenceNo>` 的原子 `SET NX` 拦截重复创建（key 未设置过期时间）。实际项目中通常用带过期时间的 Redis key 做去重，并以唯一索引兜底。
-
-完整命令手册与目录说明：[docs/manual.md](docs/manual.md)。
+完整命令手册与目录说明：[docs/zh/manual.md](docs/zh/manual.md)。

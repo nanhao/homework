@@ -1,5 +1,7 @@
 # Kubernetes deployment
 
+English | [简体中文](zh/kubernetes.md)
+
 > **Applies only when a local Kubernetes cluster is enabled in Docker Desktop**
 > (Docker Desktop -> Settings -> Kubernetes -> Enable Kubernetes).
 > Other cluster types are out of scope for this guide.

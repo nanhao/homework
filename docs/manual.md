@@ -1,5 +1,7 @@
 # Project Manual
 
+English | [简体中文](zh/manual.md)
+
 Complete command reference and directory guide for the homework application (bank transaction
 management). [README.md](../README.md) is the quick-start overview; this manual is the
 day-to-day reference for running, testing, deploying and troubleshooting the project.
@@ -83,12 +85,16 @@ homework/
 │   ├── nginx.conf
 │   ├── Dockerfile
 │   └── .dockerignore
-├── docs/                     # Documentation
-│   ├── manual.md             # This command manual and directory guide
-│   ├── kubernetes.md         # Local Docker Desktop Kubernetes deployment guide
-│   ├── load-testing.md       # k6 load-test guide (Chinese)
-│   ├── load-testing.en.md    # k6 load-test guide (English)
-│   └── docker-pull-troubleshooting.md
+├── docs/                     # Documentation (English)
+│   ├── manual.md             # This command manual and directory guide (English)
+│   ├── kubernetes.md         # Local Docker Desktop Kubernetes deployment guide (English)
+│   ├── load-testing.md       # k6 load-test quick start (English)
+│   ├── docker-pull-troubleshooting.md  # Registry mirror pull troubleshooting (English)
+│   └── zh/                   # Chinese documentation (source of truth)
+│       ├── manual.md         # This command manual and directory guide
+│       ├── kubernetes.md     # Local Docker Desktop Kubernetes deployment guide
+│       ├── load-testing.md   # k6 load-test quick start
+│       └── docker-pull-troubleshooting.md
 ├── k8s/                      # Plain Kubernetes manifests
 ├── loadtest/                 # k6 load-test scenarios + Node.js runner
 ├── .env                      # Shared host-facing port configuration
@@ -130,7 +136,7 @@ Inside `src/main/java/com/example/homework/`:
 
 | Path | Description |
 | --- | --- |
-| `advices/GlobalExceptionHandler.java` | `@RestControllerAdvice` that converts exceptions into the uniform `ErrorResDTO` body: duplicate reference number → 409, missing transaction → 404, malformed JSON/enum or invalid parameter types → 400, Bean Validation failures on request bodies and query parameters → 400 with every violation joined into `message` (e.g. `referenceNo: must not be blank; amount: must be greater than 0`), any other exception → 500. |
+| `advices/GlobalExceptionHandler.java` | `@RestControllerAdvice` that converts exceptions into the uniform `ErrorResDTO` body: duplicate reference number → 409, missing transaction → 404, malformed JSON/enum or invalid parameter types → 400, Bean Validation failures on request bodies and query parameters → 400 with every violation joined into `message` (e.g. `amount: must be greater than 0; referenceNo: must not be blank`), any other exception → 500. |
 | `configurations/WebConfig.java` | CORS configuration; allowed origins come from `app.cors.allowed-origins` (built from `FRONTEND_PORT`), methods GET/POST/PATCH/DELETE/OPTIONS, preflight cached for 3600s. |
 | `controllers/TransactionController.java` | Endpoints under `/transactions`: `POST` create, `PATCH` modify, `DELETE /{id}` delete, `GET` list with pagination. |
 | `exceptions/DuplicatedOperationException.java` | Thrown when a `referenceNo` already exists (mapped to 409 Conflict). |
@@ -219,13 +225,18 @@ k6 load-test scenarios and the cross-platform Node.js runner.
 
 ### 2.6 `docs/`
 
+Every document exists in both English (`docs/`) and Chinese (`docs/zh/`); the Chinese version is the source of truth.
+
 | Path | Description |
 | --- | --- |
-| `manual.md` | This command manual and directory guide. |
-| `kubernetes.md` | Quick-start guide for a local Kubernetes cluster enabled in Docker Desktop (deploy, port-forward, tear down). |
-| `load-testing.md` | k6 load-test quick start (Chinese): local run vs Docker Compose, scenarios, knobs, thresholds, seeding/reset. |
-| `load-testing.en.md` | English version of `load-testing.md`. |
-| `docker-pull-troubleshooting.md` | Diagnosis and fix for `docker pull` hanging behind Chinese registry mirrors (dead mirror in `registry-mirrors`, probing mirrors, pulling from a working mirror and re-tagging). |
+| `manual.md` | This command manual and directory guide (English). |
+| `kubernetes.md` | Local Docker Desktop Kubernetes deployment guide (deploy, port-forward, tear down) (English). |
+| `load-testing.md` | k6 load-test quick start (English): local run vs Docker Compose, scenarios, knobs, thresholds, seeding/reset. |
+| `docker-pull-troubleshooting.md` | Diagnosis and fix for `docker pull` hanging behind Chinese registry mirrors (dead mirror in `registry-mirrors`, probing mirrors, pulling from a working mirror and re-tagging) (English). |
+| `zh/manual.md` | Chinese version of this manual. |
+| `zh/kubernetes.md` | Chinese version of `kubernetes.md`. |
+| `zh/load-testing.md` | Chinese version of `load-testing.md`. |
+| `zh/docker-pull-troubleshooting.md` | Chinese version of `docker-pull-troubleshooting.md`. |
 
 ---
 
@@ -718,7 +729,7 @@ Error body shape (all error responses):
 
 | Status | Error | Message examples |
 | --- | --- | --- |
-| `400` | `Bad Request` | `Malformed request body`, validation messages such as `referenceNo: must not be blank; amount: must be greater than 0` or `targetAccount must not be blank for TRANSFER and PAYMENT transactions`, and the standard reason phrase for invalid parameter types |
+| `400` | `Bad Request` | `Malformed request body`, validation messages such as `amount: must be greater than 0; referenceNo: must not be blank` or `targetAccount must not be blank for TRANSFER and PAYMENT transactions`, and the standard reason phrase for invalid parameter types |
 | `404` | `Not Found` | `Transaction not found` |
 | `409` | `Conflict` | `Transaction with the same reference number already exists` |
 | `500` | `Internal Server Error` | `Unexpected server error` |

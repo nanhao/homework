@@ -1,5 +1,7 @@
 # Docker pull hangs for `redis:7-alpine` behind Chinese registry mirrors
 
+English | [简体中文](zh/docker-pull-troubleshooting.md)
+
 - Date: 2026-12-18
 - Environment: Windows + Docker Desktop (Linux containers), Docker CLI in PowerShell
 
