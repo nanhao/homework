@@ -21,6 +21,7 @@ Host-facing ports are configured once in `.env` (`FRONTEND_PORT=3000`, `BACKEND_
 2. Because no relational database is used, pagination cannot be optimized with SQL; it relies on the Redis cursor (HSCAN) to scan pages, skipping the first `start` entries and then taking `pageSize` entries.
 3. For the same reason, optimistic locking is not implemented: the `version` field is incremented, but it is not checked during updates (noted in a code comment).
 4. Because there is no relational database, idempotency and duplicate prevention are also a stopgap: an atomic `SET NX` on `referenceNo_<referenceNo>` blocks duplicate creates (the key has no expiry). Real projects usually use expiring Redis keys for deduplication and a unique index as a backstop.
+5. The project uses the MyBatis-Plus Snowflake ID generator for demonstration purposes only. This generator does not work in a Kubernetes cluster; real projects need a specially adapted version.
 
 ## Run
 
