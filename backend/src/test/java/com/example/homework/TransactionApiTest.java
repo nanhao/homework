@@ -4,10 +4,8 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -18,24 +16,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
-import org.redisson.api.RBucket;
-import org.redisson.api.RMap;
-import org.redisson.api.RedissonClient;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mock.web.MockHttpServletResponse;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -48,6 +36,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.example.homework.mappers.TransactionDbMapper;
 import com.example.homework.models.dto.request.ListTransactionDTO;
 import com.example.homework.models.entity.Transaction;
 import com.example.homework.models.enums.TransactionStatus;
@@ -59,16 +49,13 @@ import com.jayway.jsonpath.JsonPath;
  *
  * <p>The full Spring MVC stack (controller, service, mapper, exception handler,
  * CORS configuration and JSON serialization) is exercised through
- * {@link MockMvc}, while the Redis layer is replaced by Mockito mocks of
- * {@link RedissonClient} backed by in-memory collections. No external Redis
- * server is required.</p>
+ * {@link MockMvc} against the real in-memory H2 database started by the
+ * application context. No mocks and no external service are required.</p>
  */
 @SpringBootTest
 class TransactionApiTest {
 
     private static final String TRANSACTIONS_URL = "/transactions";
-    private static final String TRANSACTION_REDIS_KEY = "transactions";
-    private static final String REFERENCE_NO_PREFIX = "referenceNo_";
     private static final String REFERENCE_NO = "REF-20261218-0001";
     private static final String MODIFIED_REFERENCE_NO = "REF-20261218-0002";
     private static final String SOURCE_ACCOUNT = "ACC-001";
@@ -79,8 +66,8 @@ class TransactionApiTest {
     private static final BigDecimal MODIFIED_AMOUNT = new BigDecimal("99.99");
     private static final Instant FIXED_TIME = Instant.parse("2026-01-01T00:00:00Z");
     private static final String DISALLOWED_ORIGIN = "http://evil.example.com";
-    private static final int CONCURRENT_DUPLICATE_REQUESTS = 2;
-    private static final long RACE_GATE_TIMEOUT_SECONDS = 5L;
+    private static final int CONCURRENT_REQUESTS = 2;
+    private static final long CONCURRENT_TIMEOUT_SECONDS = 10L;
 
     @Value("${FRONTEND_PORT:3000}")
     private int frontendPort;
@@ -91,17 +78,20 @@ class TransactionApiTest {
     private WebApplicationContext webApplicationContext;
 
     @Autowired
-    private InMemoryRedis inMemoryRedis;
+    private TransactionDbMapper transactionDbMapper;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     private MockMvc mockMvc;
 
     /**
-     * Prepares the mock Redis state and builds a MockMvc instance backed by
+     * Empties the transactions table and builds a MockMvc instance backed by
      * the full web application context.
      */
     @BeforeEach
     void setUp() {
-        this.inMemoryRedis.clear();
+        this.jdbcTemplate.update("DELETE FROM transactions");
         this.allowedOrigin = "http://localhost:" + this.frontendPort;
         this.mockMvc = MockMvcBuilders.webAppContextSetup(this.webApplicationContext).build();
     }
@@ -111,12 +101,12 @@ class TransactionApiTest {
      */
     @AfterEach
     void tearDown() {
-        this.inMemoryRedis.clear();
+        this.jdbcTemplate.update("DELETE FROM transactions");
     }
 
     /**
      * POST /transactions persists the transaction, assigns an id, initial
-     * version and timestamps, and reserves the reference number.
+     * version and timestamps.
      */
     @Test
     void createTransaction_shouldPersistNewTransaction() throws Exception {
@@ -135,7 +125,6 @@ class TransactionApiTest {
         assertThat(saved.getVersion()).isEqualTo(0L);
         assertThat(saved.getCreatedAt()).isNotNull();
         assertThat(saved.getUpdatedAt()).isEqualTo(saved.getCreatedAt());
-        assertThat(this.inMemoryRedis.hasBucket(REFERENCE_NO_PREFIX + REFERENCE_NO)).isTrue();
     }
 
     /**
@@ -151,40 +140,25 @@ class TransactionApiTest {
         assertThat(duplicate.status()).isEqualTo(HttpStatus.CONFLICT.value());
         assertErrorBody(duplicate.body(), HttpStatus.CONFLICT);
         assertThat(readString(duplicate.body(), "$.message")).contains("already exists");
-        assertThat(transactionMap().size()).isEqualTo(1);
+        assertThat(transactionCount()).isEqualTo(1L);
     }
 
     /**
      * POST /transactions with the same reference number arriving concurrently
-     * accepts exactly one request and rejects the others as duplicates, leaving
-     * a single stored transaction. The in-memory Redis mock holds every caller
-     * at the reference number reservation until all callers have arrived,
-     * which deterministically reproduces the race of a non-atomic
-     * check-then-set implementation.
+     * accepts exactly one request and rejects the other as a duplicate, leaving
+     * a single stored transaction. The unique constraint on reference_no
+     * serializes the two inserts inside H2.
      */
     @Test
     void createTransaction_withConcurrentDuplicateReferenceNo_shouldAcceptOnlyOne() throws Exception {
-        this.inMemoryRedis.armReferenceNoRaceGate(CONCURRENT_DUPLICATE_REQUESTS);
         String jsonBody = buildCreateJson();
-        ExecutorService executor = Executors.newFixedThreadPool(CONCURRENT_DUPLICATE_REQUESTS);
+        ExecutorService executor = Executors.newFixedThreadPool(CONCURRENT_REQUESTS);
         try {
-            CountDownLatch startGate = new CountDownLatch(1);
-            List<Future<ApiResponse>> futures = new ArrayList<>();
-            for (int i = 0; i < CONCURRENT_DUPLICATE_REQUESTS; i++) {
-                futures.add(executor.submit(() -> {
-                    startGate.await();
-                    return createTransaction(jsonBody);
-                }));
-            }
-            startGate.countDown();
-            List<Integer> statuses = new ArrayList<>();
-            for (Future<ApiResponse> future : futures) {
-                statuses.add(future.get(10, TimeUnit.SECONDS).status());
-            }
+            List<Integer> statuses = runConcurrently(executor, () -> createTransaction(jsonBody));
 
             assertThat(statuses).containsExactlyInAnyOrder(
                     HttpStatus.OK.value(), HttpStatus.CONFLICT.value());
-            assertThat(transactionMap().size()).isEqualTo(1);
+            assertThat(transactionCount()).isEqualTo(1L);
             assertThat(findStoredByReferenceNo(REFERENCE_NO)).isNotNull();
         } finally {
             executor.shutdownNow();
@@ -203,7 +177,7 @@ class TransactionApiTest {
         assertThat(response.status()).isEqualTo(HttpStatus.BAD_REQUEST.value());
         assertErrorBody(response.body(), HttpStatus.BAD_REQUEST);
         assertThat(readString(response.body(), "$.message")).isEqualTo("Malformed request body");
-        assertThat(transactionMap().isEmpty()).isTrue();
+        assertThat(transactionCount()).isZero();
     }
 
     /**
@@ -222,14 +196,13 @@ class TransactionApiTest {
                 "amount: must not be null",
                 "type: must not be null",
                 "status: must not be null");
-        assertThat(transactionMap().isEmpty()).isTrue();
-        assertThat(this.inMemoryRedis.hasAnyBucket()).isFalse();
+        assertThat(transactionCount()).isZero();
     }
 
     /**
      * POST /transactions with a blank or oversized reference number returns
-     * 400 Bad Request without reserving a reference number bucket, while a
-     * 128-character reference number is accepted.
+     * 400 Bad Request without storing anything, while a 128-character
+     * reference number is accepted.
      */
     @Test
     void createTransaction_withInvalidReferenceNo_shouldReturnBadRequest() throws Exception {
@@ -240,8 +213,7 @@ class TransactionApiTest {
             assertErrorBody(response.body(), HttpStatus.BAD_REQUEST);
             assertThat(readString(response.body(), "$.message")).contains("referenceNo");
         }
-        assertThat(transactionMap().isEmpty()).isTrue();
-        assertThat(this.inMemoryRedis.hasAnyBucket()).isFalse();
+        assertThat(transactionCount()).isZero();
 
         String maxLengthReferenceNo = "R".repeat(128);
         ApiResponse accepted = createTransaction(buildCreateJsonWithReferenceNo(maxLengthReferenceNo));
@@ -264,7 +236,7 @@ class TransactionApiTest {
             assertErrorBody(response.body(), HttpStatus.BAD_REQUEST);
             assertThat(readString(response.body(), "$.message")).contains("amount");
         }
-        assertThat(transactionMap().isEmpty()).isTrue();
+        assertThat(transactionCount()).isZero();
     }
 
     /**
@@ -282,7 +254,7 @@ class TransactionApiTest {
             assertThat(readString(response.body(), "$.message"))
                     .contains("targetAccount must not be blank for TRANSFER and PAYMENT transactions");
         }
-        assertThat(transactionMap().isEmpty()).isTrue();
+        assertThat(transactionCount()).isZero();
 
         ApiResponse deposit = createTransaction(buildCreateJson(
                 AMOUNT.toPlainString(), "\"" + TransactionType.DEPOSIT.name() + "\"", "null"));
@@ -294,8 +266,8 @@ class TransactionApiTest {
     }
 
     /**
-     * GET /transactions returns the requested page and total count, with all
-     * fields serialized from the stored entity.
+     * GET /transactions returns the requested page newest first and the total
+     * count, with all fields serialized from the stored entity.
      */
     @Test
     void listAllTransactions_shouldReturnTransactionsWithPagination() throws Exception {
@@ -310,7 +282,7 @@ class TransactionApiTest {
         assertThat(data).hasSize(3);
         assertThat(data)
                 .extracting(row -> row.get("id"))
-                .containsExactlyInAnyOrder("101", "102", "103");
+                .containsExactly("103", "102", "101");
 
         Map<String, Object> firstRow = findRowById(responseBody, 101L);
         assertThat(firstRow.get("referenceNo")).isEqualTo("REF-SEED-101");
@@ -327,8 +299,7 @@ class TransactionApiTest {
         assertThat(readTotal(pageBody)).isEqualTo(3L);
         List<Map<String, Object>> pageData = readData(pageBody);
         assertThat(pageData).hasSize(1);
-        String pageId = (String) pageData.get(0).get("id");
-        assertThat(pageId).isIn("101", "102", "103");
+        assertThat(pageData.get(0).get("id")).isEqualTo("102");
     }
 
     /**
@@ -359,8 +330,7 @@ class TransactionApiTest {
         assertThat(readTotal(responseBody)).isEqualTo(2L);
         List<Map<String, Object>> data = readData(responseBody);
         assertThat(data).hasSize(1);
-        String id = (String) data.get(0).get("id");
-        assertThat(id).isIn("251", "252");
+        assertThat(data.get(0).get("id")).isEqualTo("252");
     }
 
     /**
@@ -414,7 +384,6 @@ class TransactionApiTest {
         ApiResponse response = modifyTransaction(buildModifyJson(301L));
 
         assertThat(response.status()).isEqualTo(HttpStatus.OK.value());
-        assertThat(this.inMemoryRedis.hasBucket(REFERENCE_NO_PREFIX + MODIFIED_REFERENCE_NO)).isFalse();
         String responseBody = getTransactions(0, 10);
         Map<String, Object> row = findRowById(responseBody, 301L);
         assertThat(row.get("referenceNo")).isEqualTo("REF-SEED-301");
@@ -454,7 +423,90 @@ class TransactionApiTest {
 
         assertThat(response.status()).isEqualTo(HttpStatus.NOT_FOUND.value());
         assertErrorBody(response.body(), HttpStatus.NOT_FOUND);
-        assertThat(transactionMap().containsKey(999L)).isFalse();
+        assertThat(transactionExists(999L)).isFalse();
+    }
+
+    /**
+     * PATCH /transactions with a stale version returns 409 Conflict with an
+     * error body and leaves the stored transaction unchanged.
+     */
+    @Test
+    void modifyTransaction_withStaleVersion_shouldReturnConflict() throws Exception {
+        seedTransaction(381L, "REF-SEED-381");
+
+        ApiResponse response = modifyTransaction(buildModifyJson(381L, 7L));
+
+        assertThat(response.status()).isEqualTo(HttpStatus.CONFLICT.value());
+        assertErrorBody(response.body(), HttpStatus.CONFLICT);
+        assertThat(readString(response.body(), "$.message")).contains("modified by another request");
+        Transaction stored = this.transactionDbMapper.selectById(381L);
+        assertThat(stored.getSourceAccount()).isEqualTo(SOURCE_ACCOUNT);
+        assertThat(stored.getAmount()).isEqualByComparingTo(AMOUNT);
+        assertThat(stored.getVersion()).isEqualTo(0L);
+        assertThat(stored.getUpdatedAt()).isEqualTo(FIXED_TIME);
+    }
+
+    /**
+     * PATCH /transactions succeeds with the current version, then a second
+     * request carrying the previous version is rejected as a conflict, so
+     * versions must advance with each successful update.
+     */
+    @Test
+    void modifyTransaction_withSequentialVersions_shouldAdvanceVersion() throws Exception {
+        seedTransaction(391L, "REF-SEED-391");
+
+        assertThat(modifyTransaction(buildModifyJson(391L, 0L)).status()).isEqualTo(HttpStatus.OK.value());
+        assertThat(modifyTransaction(buildModifyJson(391L, 1L)).status()).isEqualTo(HttpStatus.OK.value());
+        assertThat(this.transactionDbMapper.selectById(391L).getVersion()).isEqualTo(2L);
+
+        ApiResponse stale = modifyTransaction(buildModifyJson(391L, 1L));
+        assertThat(stale.status()).isEqualTo(HttpStatus.CONFLICT.value());
+    }
+
+    /**
+     * PATCH /transactions without a version returns 400 Bad Request and leaves
+     * the stored transaction unchanged.
+     */
+    @Test
+    void modifyTransaction_withoutVersion_shouldReturnBadRequest() throws Exception {
+        seedTransaction(363L, "REF-SEED-363");
+        String jsonBody = "{"
+                + "\"id\":363,"
+                + "\"sourceAccount\":\"" + MODIFIED_SOURCE_ACCOUNT + "\","
+                + "\"targetAccount\":\"" + MODIFIED_TARGET_ACCOUNT + "\","
+                + "\"amount\":" + MODIFIED_AMOUNT.toPlainString() + ","
+                + "\"type\":\"" + TransactionType.PAYMENT.name() + "\","
+                + "\"status\":\"" + TransactionStatus.REVERSED.name() + "\""
+                + "}";
+
+        ApiResponse response = modifyTransaction(jsonBody);
+
+        assertThat(response.status()).isEqualTo(HttpStatus.BAD_REQUEST.value());
+        assertErrorBody(response.body(), HttpStatus.BAD_REQUEST);
+        assertThat(readString(response.body(), "$.message")).contains("version: must not be null");
+        Transaction stored = this.transactionDbMapper.selectById(363L);
+        assertThat(stored.getVersion()).isEqualTo(0L);
+        assertThat(stored.getSourceAccount()).isEqualTo(SOURCE_ACCOUNT);
+    }
+
+    /**
+     * PATCH /transactions with the same version arriving concurrently accepts
+     * exactly one request and rejects the other as a version conflict.
+     */
+    @Test
+    void modifyTransaction_withConcurrentSameVersion_shouldAcceptOnlyOne() throws Exception {
+        seedTransaction(395L, "REF-SEED-395");
+        String jsonBody = buildModifyJson(395L, 0L);
+        ExecutorService executor = Executors.newFixedThreadPool(CONCURRENT_REQUESTS);
+        try {
+            List<Integer> statuses = runConcurrently(executor, () -> modifyTransaction(jsonBody));
+
+            assertThat(statuses).containsExactlyInAnyOrder(
+                    HttpStatus.OK.value(), HttpStatus.CONFLICT.value());
+            assertThat(this.transactionDbMapper.selectById(395L).getVersion()).isEqualTo(1L);
+        } finally {
+            executor.shutdownNow();
+        }
     }
 
     /**
@@ -465,6 +517,7 @@ class TransactionApiTest {
     void modifyTransaction_withoutId_shouldReturnBadRequest() throws Exception {
         seedTransaction(361L, "REF-SEED-361");
         String jsonBody = "{"
+                + "\"version\":0,"
                 + "\"sourceAccount\":\"" + MODIFIED_SOURCE_ACCOUNT + "\","
                 + "\"targetAccount\":\"" + MODIFIED_TARGET_ACCOUNT + "\","
                 + "\"amount\":" + MODIFIED_AMOUNT.toPlainString() + ","
@@ -477,7 +530,7 @@ class TransactionApiTest {
         assertThat(response.status()).isEqualTo(HttpStatus.BAD_REQUEST.value());
         assertErrorBody(response.body(), HttpStatus.BAD_REQUEST);
         assertThat(readString(response.body(), "$.message")).contains("id: must not be null");
-        Transaction stored = transactionMap().get(361L);
+        Transaction stored = this.transactionDbMapper.selectById(361L);
         assertThat(stored.getSourceAccount()).isEqualTo(SOURCE_ACCOUNT);
         assertThat(stored.getVersion()).isEqualTo(0L);
     }
@@ -491,6 +544,7 @@ class TransactionApiTest {
         seedTransaction(371L, "REF-SEED-371");
         String jsonBody = "{"
                 + "\"id\":371,"
+                + "\"version\":0,"
                 + "\"sourceAccount\":\"   \","
                 + "\"amount\":0,"
                 + "\"type\":\"" + TransactionType.TRANSFER.name() + "\""
@@ -505,7 +559,7 @@ class TransactionApiTest {
                 "targetAccount must not be blank for TRANSFER and PAYMENT transactions",
                 "amount: must be greater than 0",
                 "status: must not be null");
-        Transaction stored = transactionMap().get(371L);
+        Transaction stored = this.transactionDbMapper.selectById(371L);
         assertThat(stored.getSourceAccount()).isEqualTo(SOURCE_ACCOUNT);
         assertThat(stored.getAmount()).isEqualByComparingTo(AMOUNT);
         assertThat(stored.getType()).isEqualTo(TransactionType.TRANSFER);
@@ -523,7 +577,7 @@ class TransactionApiTest {
         ApiResponse response = deleteTransaction(401L);
 
         assertThat(response.status()).isEqualTo(HttpStatus.OK.value());
-        assertThat(transactionMap().containsKey(401L)).isFalse();
+        assertThat(transactionExists(401L)).isFalse();
         String responseBody = getTransactions(0, 10);
         assertThat(readTotal(responseBody)).isEqualTo(0L);
         assertThat(readData(responseBody)).isEmpty();
@@ -531,7 +585,7 @@ class TransactionApiTest {
 
     /**
      * DELETE /transactions/{id} for a missing transaction returns 404 Not Found
-     * with an error body and leaves the map empty.
+     * with an error body and leaves the table empty.
      */
     @Test
     void deleteTransaction_whenTransactionMissing_shouldFailWithoutChangingData() throws Exception {
@@ -539,7 +593,7 @@ class TransactionApiTest {
 
         assertThat(response.status()).isEqualTo(HttpStatus.NOT_FOUND.value());
         assertErrorBody(response.body(), HttpStatus.NOT_FOUND);
-        assertThat(transactionMap().isEmpty()).isTrue();
+        assertThat(transactionCount()).isZero();
     }
 
     /**
@@ -552,7 +606,7 @@ class TransactionApiTest {
 
         assertThat(response.status()).isEqualTo(HttpStatus.BAD_REQUEST.value());
         assertErrorBody(response.body(), HttpStatus.BAD_REQUEST);
-        assertThat(transactionMap().isEmpty()).isTrue();
+        assertThat(transactionCount()).isZero();
     }
 
     /**
@@ -578,6 +632,28 @@ class TransactionApiTest {
 
         assertThat(response.status()).isEqualTo(HttpStatus.FORBIDDEN.value());
         assertThat(response.allowOrigin()).isNull();
+    }
+
+    /**
+     * Runs the given request action once per concurrent caller behind a shared
+     * start gate so all callers hit the database at the same moment, and
+     * returns the response statuses.
+     */
+    private List<Integer> runConcurrently(ExecutorService executor, RequestAction action) throws Exception {
+        CountDownLatch startGate = new CountDownLatch(1);
+        List<Future<ApiResponse>> futures = new ArrayList<>();
+        for (int i = 0; i < CONCURRENT_REQUESTS; i++) {
+            futures.add(executor.submit(() -> {
+                startGate.await();
+                return action.run();
+            }));
+        }
+        startGate.countDown();
+        List<Integer> statuses = new ArrayList<>();
+        for (Future<ApiResponse> future : futures) {
+            statuses.add(future.get(CONCURRENT_TIMEOUT_SECONDS, TimeUnit.SECONDS).status());
+        }
+        return statuses;
     }
 
     /**
@@ -698,27 +774,37 @@ class TransactionApiTest {
     }
 
     /**
-     * Builds the JSON request body for modifying a transaction with a numeric id.
+     * Builds the JSON request body for modifying a transaction with version 0.
      */
     private String buildModifyJson(long id) {
-        return buildModifyJson(String.valueOf(id));
+        return buildModifyJson(id, 0L);
+    }
+
+    /**
+     * Builds the JSON request body for modifying a transaction with a numeric
+     * id and the given expected version.
+     */
+    private String buildModifyJson(long id, long version) {
+        return buildModifyJson(String.valueOf(id), String.valueOf(version));
     }
 
     /**
      * Builds the JSON request body for modifying a transaction with a string id.
      */
     private String buildModifyJsonWithQuotedId(long id) {
-        return buildModifyJson("\"" + id + "\"");
+        return buildModifyJson("\"" + id + "\"", "0");
     }
 
     /**
      * Builds the JSON request body for modifying a transaction with the given
-     * raw JSON id literal. It includes a different referenceNo on purpose to
-     * verify that PATCH ignores attempts to change the immutable referenceNo.
+     * raw JSON id and version literals. It includes a different referenceNo on
+     * purpose to verify that PATCH ignores attempts to change the immutable
+     * referenceNo.
      */
-    private String buildModifyJson(String idJson) {
+    private String buildModifyJson(String idJson, String versionJson) {
         return "{"
                 + "\"id\":" + idJson + ","
+                + "\"version\":" + versionJson + ","
                 + "\"referenceNo\":\"" + MODIFIED_REFERENCE_NO + "\","
                 + "\"sourceAccount\":\"" + MODIFIED_SOURCE_ACCOUNT + "\","
                 + "\"targetAccount\":\"" + MODIFIED_TARGET_ACCOUNT + "\","
@@ -729,9 +815,8 @@ class TransactionApiTest {
     }
 
     /**
-     * Writes a fully populated transaction directly into the in-memory map
-     * behind the Redis mock so each endpoint test is independent of the
-     * creation endpoint.
+     * Writes a fully populated transaction directly into the H2 table so each
+     * endpoint test is independent of the creation endpoint.
      */
     private void seedTransaction(long id, String referenceNo) {
         Transaction transaction = new Transaction();
@@ -745,24 +830,29 @@ class TransactionApiTest {
         transaction.setCreatedAt(FIXED_TIME);
         transaction.setUpdatedAt(FIXED_TIME);
         transaction.setVersion(0L);
-        transactionMap().put(id, transaction);
+        this.transactionDbMapper.insert(transaction);
     }
 
     /**
-     * Returns the mocked Redisson map that backs the transaction service.
+     * Returns the total number of stored transactions.
      */
-    private RMap<Long, Transaction> transactionMap() {
-        return this.inMemoryRedis.transactionMap();
+    private long transactionCount() {
+        return this.transactionDbMapper.selectCount(null);
+    }
+
+    /**
+     * Checks whether a transaction with the given id is stored.
+     */
+    private boolean transactionExists(long id) {
+        return this.transactionDbMapper.selectById(id) != null;
     }
 
     /**
      * Finds a stored transaction by its reference number, or null if absent.
      */
     private Transaction findStoredByReferenceNo(String referenceNo) {
-        return transactionMap().values().stream()
-                .filter(transaction -> referenceNo.equals(transaction.getReferenceNo()))
-                .findFirst()
-                .orElse(null);
+        return this.transactionDbMapper.selectOne(
+                Wrappers.<Transaction>lambdaQuery().eq(Transaction::getReferenceNo, referenceNo));
     }
 
     /**
@@ -818,175 +908,16 @@ class TransactionApiTest {
     }
 
     /**
-     * Test configuration that replaces the real Redisson client with a Mockito
-     * mock whose map and bucket operations are backed by in-memory state.
+     * A request call that produces an {@link ApiResponse}; used to run the
+     * same request from several threads.
      */
-    @TestConfiguration
-    static class MockRedisConfiguration {
-
-        /**
-         * Creates the in-memory store shared between the Redis mock and tests.
-         */
-        @Bean
-        InMemoryRedis inMemoryRedis() {
-            return new InMemoryRedis();
-        }
-
-        /**
-         * Provides a mocked {@link RedissonClient} so the application context
-         * never connects to a real Redis server.
-         */
-        @Bean
-        RedissonClient redissonClient(InMemoryRedis inMemoryRedis) {
-            RedissonClient redissonClient = mock(RedissonClient.class);
-            when(redissonClient.<Long, Transaction>getMap(TRANSACTION_REDIS_KEY))
-                    .thenReturn(inMemoryRedis.transactionMap());
-            when(redissonClient.<String>getBucket(anyString()))
-                    .thenAnswer(invocation -> inMemoryRedis.bucket(invocation.getArgument(0)));
-            return redissonClient;
-        }
+    @FunctionalInterface
+    private interface RequestAction {
+        ApiResponse run() throws Exception;
     }
 
     /**
-     * In-memory state behind the mocked Redisson API. The Mockito answers
-     * delegate to plain collections so tests can seed and inspect data without
-     * a Redis server.
-     */
-    static final class InMemoryRedis {
-
-        private final Map<Long, Transaction> transactions = new ConcurrentHashMap<>();
-        private final Map<String, String> buckets = new ConcurrentHashMap<>();
-        private volatile CountDownLatch referenceNoRaceGate;
-        private final RMap<Long, Transaction> transactionMap;
-
-        InMemoryRedis() {
-            this.transactionMap = mockTransactionMap();
-        }
-
-        /**
-         * Returns the mocked map that emulates the "transactions" Redis hash.
-         */
-        RMap<Long, Transaction> transactionMap() {
-            return this.transactionMap;
-        }
-
-        /**
-         * Checks whether a reference number bucket was reserved.
-         */
-        boolean hasBucket(String key) {
-            return this.buckets.containsKey(key);
-        }
-
-        /**
-         * Checks whether any reference number bucket was reserved.
-         */
-        boolean hasAnyBucket() {
-            return !this.buckets.isEmpty();
-        }
-
-        /**
-         * Arms a latch that makes every {@code trySet} call wait until the
-         * given number of concurrent callers have reached the reference number
-         * reservation. This deterministically reproduces the race of a
-         * non-atomic check-then-set implementation.
-         */
-        void armReferenceNoRaceGate(int parties) {
-            this.referenceNoRaceGate = new CountDownLatch(parties);
-        }
-
-        /**
-         * Returns a mocked bucket backed by the in-memory bucket store.
-         */
-        RBucket<String> bucket(String key) {
-            @SuppressWarnings("unchecked")
-            RBucket<String> bucket = mock(RBucket.class);
-            // trySet mirrors Redis SET NX and waits at the race gate when one is
-            // armed; the reservation is atomic either way, so concurrent callers
-            // with the same reference number cannot both succeed.
-            when(bucket.trySet(anyString())).thenAnswer(invocation -> {
-                awaitReferenceNoRaceGate();
-                return this.buckets.putIfAbsent(key, invocation.getArgument(0)) == null;
-            });
-            return bucket;
-        }
-
-        /**
-         * Holds the calling thread at the race gate when one is armed, so
-         * concurrent callers observe the reference number state at the same
-         * moment.
-         */
-        private void awaitReferenceNoRaceGate() {
-            CountDownLatch gate = this.referenceNoRaceGate;
-            if (gate == null) {
-                return;
-            }
-            gate.countDown();
-            try {
-                if (!gate.await(RACE_GATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                    throw new IllegalStateException("Timed out waiting at the reference number race gate");
-                }
-            } catch (InterruptedException exception) {
-                Thread.currentThread().interrupt();
-                throw new IllegalStateException("Interrupted while waiting at the reference number race gate", exception);
-            }
-        }
-
-        /**
-         * Clears all stored transactions, reference number buckets and race
-         * gate state.
-         */
-        void clear() {
-            this.transactions.clear();
-            this.buckets.clear();
-            this.referenceNoRaceGate = null;
-        }
-
-        /**
-         * Creates a mocked {@link RMap} whose operations delegate to the
-         * in-memory transaction store.
-         */
-        private RMap<Long, Transaction> mockTransactionMap() {
-            @SuppressWarnings("unchecked")
-            RMap<Long, Transaction> map = mock(RMap.class);
-            when(map.put(anyLong(), any(Transaction.class)))
-                    .thenAnswer(invocation -> this.transactions.put(
-                            invocation.getArgument(0), invocation.getArgument(1)));
-            when(map.get(any()))
-                    .thenAnswer(invocation -> this.transactions.get(invocation.getArgument(0)));
-            when(map.containsKey(any()))
-                    .thenAnswer(invocation -> this.transactions.containsKey(invocation.getArgument(0)));
-            when(map.size()).thenAnswer(invocation -> this.transactions.size());
-            when(map.isEmpty()).thenAnswer(invocation -> this.transactions.isEmpty());
-            when(map.values()).thenAnswer(invocation -> new ArrayList<>(this.transactions.values()));
-            when(map.entrySet(anyInt()))
-                    .thenAnswer(invocation -> new LinkedHashSet<>(this.transactions.entrySet()));
-            when(map.fastRemove(any(Long[].class))).thenAnswer(invocation -> {
-                long removed = 0L;
-                for (Object argument : invocation.getArguments()) {
-                    if (argument instanceof Long[] ids) {
-                        for (Long id : ids) {
-                            removed += removeTransaction(id);
-                        }
-                    } else if (argument instanceof Long id) {
-                        removed += removeTransaction(id);
-                    }
-                }
-                return removed;
-            });
-            return map;
-        }
-
-        /**
-         * Removes a transaction from the in-memory store and reports whether it
-         * existed.
-         */
-        private long removeTransaction(Long id) {
-            return this.transactions.remove(id) != null ? 1L : 0L;
-        }
-    }
-
-    /**
-     * Status and raw body captured from a mutating API call.
+     * Status and raw body captured from an API call.
      */
     private record ApiResponse(int status, String body) {
     }

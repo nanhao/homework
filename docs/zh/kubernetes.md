@@ -22,7 +22,7 @@
 ./deploy-k8s.sh
 ```
 
-脚本会构建后端与前端镜像，将它们（连同 `redis:7-alpine`）加载到 Docker Desktop 的 Kubernetes 节点，
+脚本会构建后端与前端镜像，将它们加载到 Docker Desktop 的 Kubernetes 节点，
 应用 `k8s/` 清单，重启 Deployment 并等待滚动更新完成。
 
 ## 打开应用

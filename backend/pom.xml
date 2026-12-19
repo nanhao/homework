@@ -56,18 +56,18 @@
             <optional>true</optional>
         </dependency>
 
-        <!-- MyBatis-Plus: persistence framework starter for Spring Boot 4. -->
+        <!-- MyBatis-Plus: persistence framework starter for Spring Boot 4; also brings spring-boot-starter-jdbc (HikariCP). -->
         <dependency>
             <groupId>com.baomidou</groupId>
             <artifactId>mybatis-plus-spring-boot4-starter</artifactId>
             <version>3.5.19</version>
         </dependency>
 
-        <!-- Redisson: Redis client with Spring Boot auto-configuration. -->
+        <!-- H2: embedded in-memory SQL database that holds all transaction data. -->
         <dependency>
-            <groupId>org.redisson</groupId>
-            <artifactId>redisson-spring-boot-starter</artifactId>
-            <version>4.9.0</version>
+            <groupId>com.h2database</groupId>
+            <artifactId>h2</artifactId>
+            <scope>runtime</scope>
         </dependency>
 
         <!-- MapStruct: generates DTO/entity mapping code at compile time. -->

@@ -2,6 +2,14 @@ import { check } from 'k6';
 import exec from 'k6/execution';
 import http from 'k6/http';
 import { Trend } from 'k6/metrics';
+import {
+    initTimeline,
+    recordTimelineRequest,
+    TIMELINE_OP_CREATE,
+    TIMELINE_OP_DELETE,
+    TIMELINE_OP_LIST,
+    TIMELINE_OP_MODIFY,
+} from './timeline.js';
 
 /**
  * Shared configuration and HTTP helpers for the k6 load-test scripts.
@@ -32,11 +40,18 @@ const LIST_SHAPE_CHECK = 'list body has data and total';
 // Knobs shared by every ramping-vus scenario (`-e VUS=... -e DURATION=...`).
 const ENV_VUS = 'VUS';
 const ENV_DURATION = 'DURATION';
+const ENV_HOLD = 'HOLD';
 const DEFAULT_RAMP_VUS = 10;
 const DEFAULT_RAMP_DURATION = '30s';
 
 // Ramping-vus scenarios start from zero VUs and grow linearly to the target.
 const INITIAL_RAMP_VUS = 0;
+
+// Trend statistics written to the k6 summary and the --summary-export JSON.
+// p(99) is included explicitly so http_req_duration and the per-operation
+// mixed_*_duration Trends expose p(99) to the HTML report (k6 only exports
+// p(90)/p(95) by default).
+const SUMMARY_TREND_STATS = ['avg', 'min', 'med', 'max', 'p(90)', 'p(95)', 'p(99)'];
 
 // Each VU compares the global completed-iteration counter at most once per
 // second; the resulting window rate is pushed to the `qps` Trend metric.
@@ -95,37 +110,51 @@ export function randomInteger(min, max) {
 
 /**
  * Reads the knobs shared by every ramping-vus scenario: the VU count reached
- * at the end of the ramp and the duration of the linear 0 -> VUS ramp.
+ * at the end of the ramp, the duration of the linear 0 -> VUS ramp, and the
+ * optional steady-state plateau (HOLD). When HOLD is set, the target VU count
+ * is held for that duration after the ramp ends, so the run also covers a
+ * constant-load window instead of only the moving ramp. An empty HOLD (the
+ * default) keeps the single-stage ramp.
  */
 export function readRampConfig() {
     return {
         vus: Math.ceil(positiveNumberEnv(ENV_VUS, DEFAULT_RAMP_VUS)),
         duration: __ENV[ENV_DURATION] || DEFAULT_RAMP_DURATION,
+        hold: __ENV[ENV_HOLD] || '',
     };
 }
 
 /**
- * Builds the k6 options of a ramping-vus scenario: a single linear stage from
- * INITIAL_RAMP_VUS to `ramp.vus` over `ramp.duration`, combined with the
- * shared load thresholds.
+ * Builds the k6 options of a ramping-vus scenario: a linear stage from
+ * INITIAL_RAMP_VUS to `ramp.vus` over `ramp.duration`, optionally followed
+ * by a plateau stage that keeps `ramp.vus` for `ramp.hold`, combined with
+ * the shared load thresholds.
  */
 export function buildRampOptions(scenarioName, ramp) {
+    // Size the per-second timeline buckets for the HTML report (DURATION + HOLD)
+    // and create their metrics in the init context.
+    initTimeline(ramp);
+    const stages = [{ duration: ramp.duration, target: ramp.vus }];
+    if (ramp.hold) {
+        stages.push({ duration: ramp.hold, target: ramp.vus });
+    }
     return {
         scenarios: {
             [scenarioName]: {
                 executor: 'ramping-vus',
                 startVUs: INITIAL_RAMP_VUS,
-                stages: [{ duration: ramp.duration, target: ramp.vus }],
+                stages,
             },
         },
         thresholds: buildLoadThresholds(),
+        summaryTrendStats: SUMMARY_TREND_STATS,
     };
 }
 
 /**
  * Marks HTTP 200 as the only expected status for the current scenario, so
- * responses such as 404 or 409 count as failed requests. Used by the create,
- * list and modify load scenarios, where every request has to succeed.
+ * responses such as 404 or 409 count as failed requests. Used by the create
+ * and list load scenarios, where every request has to succeed.
  */
 export function expectOnlyStatus200() {
     http.setResponseCallback(http.expectedStatuses(200));
@@ -139,6 +168,28 @@ export function expectOnlyStatus200() {
  */
 export function expectStatuses200And404() {
     http.setResponseCallback(http.expectedStatuses(200, 404));
+}
+
+/**
+ * Marks HTTP 200 and 409 as expected for the current scenario. Used by the
+ * modify load scenario: every VU PATCHes each listed row with the `version`
+ * it just read, so when concurrent VUs target the same row the first update
+ * wins (200, version bumped) and later ones are rejected as stale (409,
+ * optimistic-locking conflict). Both are valid outcomes that must not count
+ * as failed requests; every request still has its own check.
+ */
+export function expectStatuses200And409() {
+    http.setResponseCallback(http.expectedStatuses(200, 409));
+}
+
+/**
+ * Marks HTTP 200, 404 and 409 as expected for the current scenario. Used by
+ * the mixed load scenario: a modify or delete can hit a row another VU has
+ * already deleted (404) and a modify can carry a version another VU already
+ * bumped (409); every request still has its own check.
+ */
+export function expectStatuses200And404And409() {
+    http.setResponseCallback(http.expectedStatuses(200, 404, 409));
 }
 
 /**
@@ -236,12 +287,12 @@ export function buildTransactionPayload(referenceNo, overrides) {
 }
 
 /**
- * Builds a valid modify (PATCH) payload for the given id. `referenceNo` is
- * immutable and therefore not part of the body; `overrides` adds or replaces
- * fields.
+ * Builds a valid modify (PATCH) payload for the given id and the row version
+ * the caller last read (optimistic lock). `referenceNo` is immutable and
+ * therefore not part of the body; `overrides` adds or replaces fields.
  */
-export function buildModifyPayload(id, overrides) {
-    return Object.assign({ id, ...randomTransactionFields() }, overrides);
+export function buildModifyPayload(id, version, overrides) {
+    return Object.assign({ id, version, ...randomTransactionFields() }, overrides);
 }
 
 /** Builds k6 request params with a stable metric name and optional extra tags. */
@@ -251,16 +302,19 @@ function requestParams(name, extraTags) {
 
 /** POST /transactions with the given payload. */
 export function createTransaction(baseUrl, payload, extraTags) {
-    return http.post(
+    const response = http.post(
         `${baseUrl}/transactions`,
         JSON.stringify(payload),
         requestParams('POST /transactions', extraTags),
     );
+    recordTimelineRequest(TIMELINE_OP_CREATE, response.timings.duration);
+    return response;
 }
 
 /**
  * Runs one create iteration for the create load scenarios: sends a create with
- * a fresh unique reference number and records the shared 200 check.
+ * a fresh unique reference number, records the shared 200 check and returns
+ * the HTTP response so callers can record per-operation timings.
  */
 export function runCreateIteration(baseUrl, referencePrefix) {
     const payload = buildTransactionPayload(uniqueReferenceNo(referencePrefix));
@@ -268,32 +322,39 @@ export function runCreateIteration(baseUrl, referencePrefix) {
     check(response, {
         [CREATE_OK_CHECK]: (res) => res.status === 200,
     });
+    return response;
 }
 
 /** GET /transactions with the given pagination window. */
 export function listTransactions(baseUrl, start, pageSize, extraTags) {
-    return http.get(
+    const response = http.get(
         `${baseUrl}/transactions?start=${start}&pageSize=${pageSize}`,
         requestParams('GET /transactions', extraTags),
     );
+    recordTimelineRequest(TIMELINE_OP_LIST, response.timings.duration);
+    return response;
 }
 
-/** PATCH /transactions with the given payload (id plus the mutable fields). */
+/** PATCH /transactions with the given payload (id, version and mutable fields). */
 export function modifyTransaction(baseUrl, payload, extraTags) {
-    return http.patch(
+    const response = http.patch(
         `${baseUrl}/transactions`,
         JSON.stringify(payload),
         requestParams('PATCH /transactions', extraTags),
     );
+    recordTimelineRequest(TIMELINE_OP_MODIFY, response.timings.duration);
+    return response;
 }
 
 /** DELETE /transactions/{id}. */
 export function deleteTransaction(baseUrl, id, extraTags) {
-    return http.del(
+    const response = http.del(
         `${baseUrl}/transactions/${encodeURIComponent(id)}`,
         null,
         requestParams('DELETE /transactions/{id}', extraTags),
     );
+    recordTimelineRequest(TIMELINE_OP_DELETE, response.timings.duration);
+    return response;
 }
 
 /** Parses a response body as JSON, returning null when it is not valid JSON. */

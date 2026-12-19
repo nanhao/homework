@@ -19,6 +19,7 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 
 import com.example.homework.exceptions.DuplicatedOperationException;
 import com.example.homework.exceptions.TransactionNotFoundException;
+import com.example.homework.exceptions.VersionConflictException;
 import com.example.homework.models.dto.response.ErrorResDTO;
 
 /**
@@ -44,6 +45,14 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
     @ExceptionHandler(DuplicatedOperationException.class)
     public ResponseEntity<ErrorResDTO> handleDuplicatedOperation(DuplicatedOperationException exception) {
         return buildResponse(HttpStatus.CONFLICT, "Transaction with the same reference number already exists");
+    }
+
+    /**
+     * Maps a modify attempt with a stale version to 409 Conflict.
+     */
+    @ExceptionHandler(VersionConflictException.class)
+    public ResponseEntity<ErrorResDTO> handleVersionConflict(VersionConflictException exception) {
+        return buildResponse(HttpStatus.CONFLICT, "Transaction was modified by another request; reload and retry");
     }
 
     /**

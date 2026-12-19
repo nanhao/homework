@@ -20,6 +20,10 @@ import lombok.Data;
  * <p>All mutable fields are required because modify replaces the stored
  * transaction. Bean Validation enforces the same field rules as create, and
  * the target account is required for TRANSFER and PAYMENT.</p>
+ *
+ * <p>The version is the one returned by the list endpoint when the client read
+ * the transaction; it acts as an optimistic lock and a stale value is rejected
+ * with 409 Conflict.</p>
  */
 @Data
 @ValidTargetAccount
@@ -27,6 +31,9 @@ public class ModifyTransactionDTO implements TransactionRequest {
 
     @NotNull(message = "must not be null")
     private Long id;
+
+    @NotNull(message = "must not be null")
+    private Long version;
 
     @NotBlank(message = "must not be blank")
     @Size(max = 64, message = "must be at most 64 characters")

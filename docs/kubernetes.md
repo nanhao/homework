@@ -22,9 +22,8 @@ Run the commands from the repository root.
 ./deploy-k8s.sh
 ```
 
-The script builds the backend and frontend images, loads them (together with `redis:7-alpine`)
-into the Docker Desktop Kubernetes node, applies `k8s/`, restarts the Deployments and waits for
-the rollouts.
+The script builds the backend and frontend images, loads them into the Docker Desktop
+Kubernetes node, applies `k8s/`, restarts the Deployments and waits for the rollouts.
 
 ## Open the app
 

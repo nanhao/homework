@@ -23,13 +23,16 @@ import {
  * Knobs (override with `-e KEY=VALUE`, e.g. `node run.mjs list-vu -e VUS=50`):
  *   VUS        VU count reached at the end of the linear ramp (default: 10)
  *   DURATION   duration of the linear 0 -> VUS ramp (default: 30s)
+ *   HOLD       optional steady-state plateau: keep VUS for this duration after
+ *              the ramp ends (default: none), e.g. `-e HOLD=30s`
  *   PAGE_SIZE  rows returned per response (default: 20, range: 1-100)
  *
  * The page offset (`start`) is not fixed: every iteration picks a fresh
- * random start in [0, 200], so requests spread over the first 201 scan
- * positions instead of repeatedly hitting the same page. The backend fills a
- * page by scanning the Redis hash from the beginning and skipping `start`
- * entries, so each request's cost grows with the sampled start offset.
+ * random start in [0, 200], so requests spread over the first 201 positions
+ * instead of repeatedly hitting the same page. The backend serves each page
+ * with a SQL `ORDER BY id DESC LIMIT pageSize OFFSET start` query plus a
+ * `COUNT(*)` for `total`, so the scanned row count grows with the sampled
+ * start offset.
  *
  * Thresholds are evaluated over the whole run, so a failing p95/p99 means the
  * ramp went past the sustainable concurrency. The shared `qps` Trend (see

@@ -88,7 +88,6 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NAMESPACE="homework"
 LOCAL_BACKEND_IMAGE="homework-backend:latest"
 LOCAL_FRONTEND_IMAGE="homework-frontend:latest"
-REDIS_IMAGE="redis:7-alpine"
 REMOTE_ARCHIVE="/root/homework-k8s-images.tar"
 
 # Host-facing ports come from the repo-root .env (single source shared with Vite, Spring and
@@ -173,11 +172,6 @@ if [[ -n "$REGISTRY" ]]; then
   docker push "$BACKEND_REF"
   docker push "$FRONTEND_REF"
 else
-  if ! image_exists "$REDIS_IMAGE"; then
-    echo "==> Pulling $REDIS_IMAGE"
-    docker pull "$REDIS_IMAGE"
-  fi
-
   ALL_NODES_ARE_DOCKER_CONTAINERS=1
   for node in "${NODES[@]}"; do
     if ! node_has_ctr "$node"; then
@@ -197,7 +191,7 @@ else
     trap cleanup EXIT
 
     echo "==> Exporting images to $IMAGE_ARCHIVE"
-    docker save -o "$IMAGE_ARCHIVE" "$LOCAL_BACKEND_IMAGE" "$LOCAL_FRONTEND_IMAGE" "$REDIS_IMAGE"
+    docker save -o "$IMAGE_ARCHIVE" "$LOCAL_BACKEND_IMAGE" "$LOCAL_FRONTEND_IMAGE"
     for node in "${NODES[@]}"; do
       echo "==> Importing images into node container '$node'"
       docker cp "$IMAGE_ARCHIVE" "$node:$REMOTE_ARCHIVE"
@@ -208,9 +202,9 @@ else
   elif [[ "$CONTEXT" == kind-* ]] && command -v kind >/dev/null 2>&1; then
     CLUSTER_NAME="${CONTEXT#kind-}"
     echo "==> Loading images with kind (cluster: $CLUSTER_NAME)"
-    kind load docker-image --name "$CLUSTER_NAME" "$LOCAL_BACKEND_IMAGE" "$LOCAL_FRONTEND_IMAGE" "$REDIS_IMAGE"
+    kind load docker-image --name "$CLUSTER_NAME" "$LOCAL_BACKEND_IMAGE" "$LOCAL_FRONTEND_IMAGE"
   elif [[ "$CONTEXT" == "minikube" ]] && command -v minikube >/dev/null 2>&1; then
-    for image in "$LOCAL_BACKEND_IMAGE" "$LOCAL_FRONTEND_IMAGE" "$REDIS_IMAGE"; do
+    for image in "$LOCAL_BACKEND_IMAGE" "$LOCAL_FRONTEND_IMAGE"; do
       echo "==> Loading image with minikube: $image"
       minikube image load "$image"
     done
@@ -235,7 +229,7 @@ else
   kubectl -n "$NAMESPACE" rollout restart deployment/frontend
 fi
 
-for deployment in redis backend frontend; do
+for deployment in backend frontend; do
   echo "==> Waiting for deployment/$deployment"
   kubectl -n "$NAMESPACE" rollout status "deployment/$deployment" --timeout=180s
 done

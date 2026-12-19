@@ -7,16 +7,17 @@ spring:
     # the same ports as Docker Compose. The ../ path covers `mvn spring-boot:run` from backend/,
     # the ./ path covers runs from the repo root, and optional: keeps containers (no .env) working.
     import: optional:file:../.env[.properties],optional:file:./.env[.properties]
-  autoconfigure:
-    # The service currently persists transactions in Redis only. MyBatis-Plus brings
-    # JDBC auto-configuration on the classpath, but no relational database is configured.
-    exclude:
-      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
-  data:
-    redis:
-      host: localhost
-      port: 6379
-      database: 0
+  datasource:
+    # H2 in-memory database living inside the JVM; DB_CLOSE_DELAY=-1 keeps the database
+    # alive for the whole JVM lifetime even if every pooled connection is closed.
+    url: jdbc:h2:mem:homework;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  sql:
+    init:
+      # Create the transactions table from schema.sql on every startup.
+      mode: always
 
 server:
   # HTTP port the embedded Tomcat listens on (BACKEND_PORT from the repo-root .env).
@@ -27,7 +28,7 @@ management:
     health:
       probes:
         # Expose /actuator/health/liveness and /actuator/health/readiness explicitly so the
-        # Kubernetes liveness probe stays independent of the aggregated Redis health check.
+        # Kubernetes liveness probe stays independent of aggregated health indicators.
         enabled: true
 
 app:

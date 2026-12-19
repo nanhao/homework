@@ -15,20 +15,20 @@ spec:
       labels:
         app: backend
     spec:
+      # Kubernetes injects service-link env vars such as BACKEND_PORT=tcp://<service-ip>:8080
+      # for the backend Service; that would override the app's BACKEND_PORT placeholder and
+      # break server.port parsing. Disable service links so the app keeps its own port config.
+      enableServiceLinks: false
       containers:
         - name: backend
           image: homework-backend:latest
           # Local/cluster-loaded image: do not try to pull it from a remote registry.
           imagePullPolicy: IfNotPresent
-          env:
-            # Overrides spring.data.redis.host from application.yml; "redis" is the Service name.
-            - name: SPRING_DATA_REDIS_HOST
-              value: redis
           ports:
             - name: http
               containerPort: 8080
-          # /actuator/health also checks Redis connectivity and returns 503 when DOWN, so it
-          # gates startup and readiness but must not be used for liveness.
+          # Startup and readiness wait for the HTTP endpoint, which also verifies the embedded
+          # H2 database, before traffic is routed to the pod.
           startupProbe:
             httpGet:
               path: /actuator/health
@@ -40,8 +40,8 @@ spec:
               path: /actuator/health
               port: http
             periodSeconds: 10
-          # The liveness group only reports whether the application is alive, so a Redis
-          # outage does not cause kubelet to restart healthy backend pods.
+          # The liveness group only reports whether the application is alive, so it stays
+          # independent of readiness checks.
           livenessProbe:
             httpGet:
               path: /actuator/health/liveness

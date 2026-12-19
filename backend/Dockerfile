@@ -2,13 +2,14 @@
 FROM maven:3.9-eclipse-temurin-21 AS build
 WORKDIR /workspace
 
-# Resolve dependencies in their own layer so they are cached until pom.xml changes.
-COPY pom.xml .
-RUN mvn -B dependency:go-offline
+# Resolve dependencies in their own layer so they are cached until pom.xml or the mirror
+# settings change; maven-settings.xml routes Maven Central through the Aliyun mirror.
+COPY pom.xml maven-settings.xml ./
+RUN mvn -B -s maven-settings.xml dependency:go-offline
 
 # Compile and package the application; tests are run separately (mvn test), not during image build.
 COPY src ./src
-RUN mvn -B -DskipTests package
+RUN mvn -B -s maven-settings.xml -DskipTests package
 
 # Stage 2: run the jar on a slim JRE image as a non-root user.
 FROM eclipse-temurin:21-jre

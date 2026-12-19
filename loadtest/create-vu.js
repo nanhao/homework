@@ -22,6 +22,8 @@ import {
  * Knobs (override with `-e KEY=VALUE`, e.g. `node run.mjs create-vu -e VUS=50`):
  *   VUS       VU count reached at the end of the linear ramp (default: 10)
  *   DURATION  duration of the linear 0 -> VUS ramp (default: 30s)
+ *   HOLD      optional steady-state plateau: keep VUS for this duration after
+ *             the ramp ends (default: none), e.g. `-e HOLD=30s`
  *
  * Thresholds are evaluated over the whole run, so a failing p95/p99 means the
  * ramp went past the sustainable concurrency; the VU count in the progress

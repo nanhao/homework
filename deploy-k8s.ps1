@@ -48,7 +48,6 @@ $RepoRoot = $PSScriptRoot
 $Namespace = 'homework'
 $LocalBackendImage = 'homework-backend:latest'
 $LocalFrontendImage = 'homework-frontend:latest'
-$RedisImage = 'redis:7-alpine'
 $RemoteArchive = '/root/homework-k8s-images.tar'
 
 # Host-facing ports come from the repo-root .env (single source shared with Vite, Spring and
@@ -161,12 +160,6 @@ if ($Registry) {
     Assert-Success "Pushing $FrontendRef" $LASTEXITCODE
 }
 else {
-    if (-not (Get-LocalImageId $RedisImage)) {
-        Write-Host "==> Pulling $RedisImage" -ForegroundColor Cyan
-        & docker pull $RedisImage
-        Assert-Success "Pulling $RedisImage" $LASTEXITCODE
-    }
-
     $allNodesAreDockerContainers = $true
     foreach ($node in $nodeNames) {
         if (-not (Test-NodeCtr $node)) {
@@ -179,7 +172,7 @@ else {
         $imageArchive = Join-Path ([System.IO.Path]::GetTempPath()) 'homework-k8s-images.tar'
         try {
             Write-Host "==> Exporting images to $imageArchive" -ForegroundColor Cyan
-            & docker save -o $imageArchive $LocalBackendImage $LocalFrontendImage $RedisImage
+            & docker save -o $imageArchive $LocalBackendImage $LocalFrontendImage
             Assert-Success 'docker save' $LASTEXITCODE
 
             foreach ($node in $nodeNames) {
@@ -207,11 +200,11 @@ else {
     elseif ($context -like 'kind-*' -and (Get-Command kind -ErrorAction SilentlyContinue)) {
         $clusterName = $context.Substring('kind-'.Length)
         Write-Host "==> Loading images with kind (cluster: $clusterName)" -ForegroundColor Cyan
-        & kind load docker-image --name $clusterName $LocalBackendImage $LocalFrontendImage $RedisImage
+        & kind load docker-image --name $clusterName $LocalBackendImage $LocalFrontendImage
         Assert-Success 'kind load docker-image' $LASTEXITCODE
     }
     elseif ($context -eq 'minikube' -and (Get-Command minikube -ErrorAction SilentlyContinue)) {
-        foreach ($image in @($LocalBackendImage, $LocalFrontendImage, $RedisImage)) {
+        foreach ($image in @($LocalBackendImage, $LocalFrontendImage)) {
             Write-Host "==> Loading image with minikube: $image" -ForegroundColor Cyan
             & minikube image load $image
             Assert-Success "minikube image load $image" $LASTEXITCODE
@@ -243,7 +236,7 @@ else {
     Assert-Success 'kubectl rollout restart deployment/frontend' $LASTEXITCODE
 }
 
-foreach ($deployment in @('redis', 'backend', 'frontend')) {
+foreach ($deployment in @('backend', 'frontend')) {
     Write-Host "==> Waiting for deployment/$deployment" -ForegroundColor Cyan
     & kubectl -n $Namespace rollout status "deployment/$deployment" --timeout=180s
     Assert-Success "Waiting for deployment/$deployment" $LASTEXITCODE

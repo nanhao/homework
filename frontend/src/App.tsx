@@ -28,7 +28,7 @@ export default function App() {
     setSubmitting(true);
     try {
       if (formState?.mode === 'edit') {
-        await modifyTransaction(formState.transaction.id, values);
+        await modifyTransaction(formState.transaction.id, values, formState.transaction.version);
         setToast({ kind: 'success', text: 'Transaction updated' });
       } else {
         await createTransaction(values);

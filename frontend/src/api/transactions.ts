@@ -71,13 +71,13 @@ export function createTransaction(values: TransactionFormValues): Promise<void> 
   });
 }
 
-/** Modifies an existing transaction; referenceNo is immutable and never sent. */
-export function modifyTransaction(id: string, values: TransactionFormValues): Promise<void> {
+/** Modifies an existing transaction; referenceNo is immutable and never sent. The version read with the row acts as an optimistic lock. */
+export function modifyTransaction(id: string, values: TransactionFormValues, version: number): Promise<void> {
   return request<void>(TRANSACTIONS_URL, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     // referenceNo is immutable after creation, so PATCH never sends it.
-    body: JSON.stringify({ id, ...toFields(values) }),
+    body: JSON.stringify({ id, version, ...toFields(values) }),
   });
 }
 

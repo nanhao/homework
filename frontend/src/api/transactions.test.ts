@@ -78,13 +78,14 @@ describe('transactions api', () => {
   it('modifies a transaction without sending the immutable referenceNo', async () => {
     fetchMock.mockResolvedValue(jsonResponse(undefined));
 
-    await modifyTransaction('1934567890123456789', sampleValues);
+    await modifyTransaction('1934567890123456789', sampleValues, 3);
 
     const [url, init] = fetchMock.mock.calls[0];
     expect(url).toBe('/transactions');
     expect(init.method).toBe('PATCH');
     expect(JSON.parse(init.body)).toEqual({
       id: '1934567890123456789',
+      version: 3,
       sourceAccount: 'ACC-1',
       targetAccount: 'ACC-2',
       amount: '250.75',

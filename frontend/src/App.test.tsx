@@ -67,6 +67,9 @@ function createFakeFetch(server: FakeServer) {
         return errorResponse(404, 'Not Found', 'Transaction not found');
       }
       const original = server.transactions[index];
+      if (payload.version !== original.version) {
+        return errorResponse(409, 'Conflict', 'Transaction was modified by another request; reload and retry');
+      }
       server.transactions[index] = {
         ...original,
         ...payload,
@@ -161,6 +164,32 @@ describe('App', () => {
     expect(await screen.findByText('300.00')).toBeInTheDocument();
     expect(server.transactions[0].referenceNo).toBe('REF-20261218-0001');
     expect(server.transactions[0].amount).toBe(300);
+    expect(server.transactions[0].version).toBe(1);
+  });
+
+  it('shows a conflict error and keeps the form open when the row changed meanwhile', async () => {
+    const user = userEvent.setup();
+    const server: FakeServer = { transactions: [makeTransaction()], nextId: 1000 };
+    vi.stubGlobal('fetch', createFakeFetch(server));
+
+    render(<App />);
+    await screen.findByText('REF-20261218-0001');
+
+    await user.click(screen.getByRole('button', { name: 'Edit' }));
+    const dialog = screen.getByRole('dialog');
+    // Another client modifies the row after the form was opened at version 0.
+    server.transactions[0] = { ...server.transactions[0], amount: 999, version: 1 };
+
+    const amountInput = within(dialog).getByLabelText('Amount');
+    await user.clear(amountInput);
+    await user.type(amountInput, '300');
+    await user.click(within(dialog).getByRole('button', { name: 'Save changes' }));
+
+    expect(
+      await screen.findByText('Transaction was modified by another request; reload and retry'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('dialog')).toBeInTheDocument();
+    expect(server.transactions[0].amount).toBe(999);
     expect(server.transactions[0].version).toBe(1);
   });
 
